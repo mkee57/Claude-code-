@@ -1,0 +1,387 @@
+{
+  "name": "📱 Débarras - SMS + Relance Appel Téléphonique",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10 * * 2,4"
+            }
+          ]
+        }
+      },
+      "id": "trigger-sms",
+      "name": "⏰ Mardi et Jeudi à 10h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Qualification",
+              "lookupValue": "A - Chaud"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-hot-leads",
+      "name": "🔥 Récupérer leads 'A - Chaud'",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [460, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "conditions": [
+            {
+              "id": "not-contacted",
+              "leftValue": "={{ $json['Statut'] }}",
+              "rightValue": "nouveau",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "has-phone",
+              "leftValue": "={{ $json['Téléphone'] }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-sms-eligible",
+      "name": "✅ Éligible au SMS?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Préparer le SMS personnalisé\n// Les SMS ont un taux d'ouverture de 98% !\nconst lead = $input.item.json;\n\nconst phone = lead['Téléphone'].replace(/[\\s.-]/g, '').replace(/^0/, '+33');\n\n// Messages SMS courts et percutants (max 160 caractères)\nconst smsTemplates = [\n  // Pour agences immobilières\n  `Bonjour, je suis [Prénom] de [Société Débarras]. On aide les agences à vider les biens rapidement. Devis gratuit en 2h. Rappelable? 0X.XX.XX.XX`,\n  \n  // Pour notaires\n  `Bonjour, [Société] - spécialiste débarras successions. Intervention 24h, devis gratuit. Partenariat? Rappellez-nous: 0X.XX.XX.XX`,\n  \n  // Pour particuliers\n  `Bonjour! [Société] Débarras. On vide votre logement proprement et vite. Devis GRATUIT ce jour au 0X.XX.XX.XX. Aucun engagement!`\n];\n\n// Choisir le template selon le type\nlet smsText = smsTemplates[2]; // Défaut: particulier\nif (lead['Source'] === 'google_maps') {\n  if (lead['Nom']?.toLowerCase().includes('notaire')) {\n    smsText = smsTemplates[1];\n  } else {\n    smsText = smsTemplates[0];\n  }\n}\n\nreturn [{\n  json: {\n    phone_to: phone,\n    phone_display: lead['Téléphone'],\n    sms_text: smsText,\n    lead_name: lead['Nom'],\n    lead_data: lead,\n    // Rappel pour le commercial\n    rappel_task: {\n      title: `Appeler ${lead['Nom']}`,\n      phone: lead['Téléphone'],\n      best_time: 'Entre 10h et 12h ou 14h et 17h',\n      context: `Lead Google Maps - ${lead['Qualification']} - Score ${lead['Score']}`,\n      script: `Bonjour, je suis [Prénom] de [Société]. Je vous contacte suite au SMS que je vous ai envoyé concernant notre service de débarras. Est-ce que vous avez des biens à faire vider prochainement ?`\n    }\n  }\n}];"
+      },
+      "id": "prepare-sms",
+      "name": "📝 Préparer SMS + Fiche rappel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 240]
+    },
+    {
+      "parameters": {
+        "url": "https://api.brevo.com/v3/transactionalSMS/sms",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "POST",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "sender",
+              "value": "DebarrasPro"
+            },
+            {
+              "name": "recipient",
+              "value": "={{ $json.phone_to }}"
+            },
+            {
+              "name": "content",
+              "value": "={{ $json.sms_text }}"
+            },
+            {
+              "name": "type",
+              "value": "transactional"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "send-sms-brevo",
+      "name": "📱 Envoyer SMS via Brevo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 180],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "brevo-api",
+          "name": "Brevo API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "VOTRE_TELEGRAM_CHAT_ID",
+        "text": "📞 *RAPPEL COMMERCIAL - Lead Chaud*\n\n👤 *Prospect:* {{ $json.rappel_task.title }}\n📱 *Téléphone:* {{ $json.rappel_task.phone }}\n⏰ *Meilleur moment:* {{ $json.rappel_task.best_time }}\n📋 *Contexte:* {{ $json.rappel_task.context }}\n\n💬 *Script d'appel:*\n_{{ $json.rappel_task.script }}_\n\n✅ SMS déjà envoyé - Appelez dans 30 min !",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-rappel",
+      "name": "📱 Notification Telegram - Rappeler ce prospect",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1120, 360],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-bot",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Activites",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Lead": "={{ $json.lead_name }}",
+            "Type": "SMS envoyé",
+            "Tel": "={{ $json.phone_display }}",
+            "Date": "={{ $now.toISO() }}",
+            "Contenu": "={{ $json.sms_text }}",
+            "Statut": "envoyé"
+          }
+        },
+        "options": {}
+      },
+      "id": "log-activity",
+      "name": "📊 Logger l'activité",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1340, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "debarras-inbound-lead",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-inbound",
+      "name": "🌐 Webhook - Formulaire Site Web",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 600],
+      "webhookId": "debarras-lead-form"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Traiter les leads entrants du site web\nconst body = $input.item.json.body || $input.item.json;\n\nconst lead = {\n  nom: body.nom || body.name || '',\n  email: body.email || '',\n  telephone: body.telephone || body.phone || '',\n  message: body.message || '',\n  type_debarras: body.type || 'non_précisé',\n  ville: body.ville || body.city || '',\n  source: 'site_web',\n  date: new Date().toISOString(),\n  statut: 'nouveau_chaud', // Lead inbound = très chaud !\n  score: 10 // Score max car il a fait la démarche\n};\n\n// Formatter le numéro\nif (lead.telephone) {\n  lead.telephone_formatted = lead.telephone.replace(/[\\s.-]/g, '').replace(/^0/, '+33');\n}\n\nreturn [{ json: lead }];"
+      },
+      "id": "process-inbound",
+      "name": "⚡ Traiter lead entrant",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 600]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "VOTRE_TELEGRAM_CHAT_ID",
+        "text": "🔥🔥 *NOUVEAU LEAD ENTRANT - SITE WEB* 🔥🔥\n\n👤 *Nom:* {{ $json.nom }}\n📧 *Email:* {{ $json.email }}\n📱 *Téléphone:* {{ $json.telephone }}\n📍 *Ville:* {{ $json.ville }}\n🏠 *Type:* {{ $json.type_debarras }}\n\n💬 *Message:*\n{{ $json.message }}\n\n⚡ *RAPPELER DANS LES 5 MINUTES !*\n_Les leads contactés en <5min ont 9x plus de chances de convertir_",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-inbound-alert",
+      "name": "🚨 Alerte URGENTE Lead Entrant",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [680, 520],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-bot",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "contact@votre-debarras.fr",
+        "toEmail": "={{ $json.email }}",
+        "subject": "Votre demande de débarras - Réponse dans 1h",
+        "emailType": "html",
+        "message": "<html><body style=\"font-family: Arial; max-width: 600px; margin: 0 auto;\">\n<div style=\"background:#2c5f2e;padding:20px;border-radius:8px 8px 0 0;\">\n<h2 style=\"color:white;margin:0\">✅ Demande reçue !</h2>\n</div>\n<div style=\"padding:30px;background:#fff;border:1px solid #e0e0e0;\">\n<p>Bonjour <strong>{{ $json.nom }}</strong>,</p>\n<p>Nous avons bien reçu votre demande de débarras. <strong>Nous vous rappellerons dans l'heure</strong> pour convenir d'une visite gratuite et sans engagement.</p>\n<div style=\"background:#e8f5e9;border-radius:8px;padding:15px;margin:20px 0;\">\n<strong>📋 Récapitulatif de votre demande :</strong><br>\n• Ville : {{ $json.ville }}<br>\n• Type : {{ $json.type_debarras }}<br>\n• Message : {{ $json.message }}\n</div>\n<p>En attendant, n'hésitez pas à nous appeler directement : <strong>0X XX XX XX XX</strong></p>\n<p>À très vite,<br><strong>[Votre Prénom]</strong></p>\n</div>\n</body></html>",
+        "options": {}
+      },
+      "id": "auto-reply-inbound",
+      "name": "📧 Email accusé réception automatique",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [680, 680],
+      "credentials": {
+        "smtp": {
+          "id": "smtp-credentials",
+          "name": "SMTP Gmail/OVH"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Nom": "={{ $json.nom }}",
+            "Email": "={{ $json.email }}",
+            "Téléphone": "={{ $json.telephone }}",
+            "Ville": "={{ $json.ville }}",
+            "Message": "={{ $json.message }}",
+            "Source": "site_web",
+            "Statut": "nouveau_chaud",
+            "Score": "10",
+            "Qualification": "A - Chaud",
+            "Date Création": "={{ $json.date }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-inbound-lead",
+      "name": "💾 Sauvegarder lead entrant",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [900, 600],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({success: true, message: 'Demande reçue, nous vous contactons dans 1h', ref: $now.toMillis()}) }}",
+        "options": {}
+      },
+      "id": "webhook-response",
+      "name": "✅ Réponse webhook (200 OK)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1120, 600]
+    }
+  ],
+  "connections": {
+    "⏰ Mardi et Jeudi à 10h": {
+      "main": [
+        [{ "node": "🔥 Récupérer leads 'A - Chaud'", "type": "main", "index": 0 }]
+      ]
+    },
+    "🔥 Récupérer leads 'A - Chaud'": {
+      "main": [
+        [{ "node": "✅ Éligible au SMS?", "type": "main", "index": 0 }]
+      ]
+    },
+    "✅ Éligible au SMS?": {
+      "main": [
+        [{ "node": "📝 Préparer SMS + Fiche rappel", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "📝 Préparer SMS + Fiche rappel": {
+      "main": [
+        [
+          { "node": "📱 Envoyer SMS via Brevo", "type": "main", "index": 0 },
+          { "node": "📱 Notification Telegram - Rappeler ce prospect", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "📱 Envoyer SMS via Brevo": {
+      "main": [
+        [{ "node": "📊 Logger l'activité", "type": "main", "index": 0 }]
+      ]
+    },
+    "📱 Notification Telegram - Rappeler ce prospect": {
+      "main": [
+        [{ "node": "📊 Logger l'activité", "type": "main", "index": 0 }]
+      ]
+    },
+    "🌐 Webhook - Formulaire Site Web": {
+      "main": [
+        [{ "node": "⚡ Traiter lead entrant", "type": "main", "index": 0 }]
+      ]
+    },
+    "⚡ Traiter lead entrant": {
+      "main": [
+        [
+          { "node": "🚨 Alerte URGENTE Lead Entrant", "type": "main", "index": 0 },
+          { "node": "📧 Email accusé réception automatique", "type": "main", "index": 0 },
+          { "node": "💾 Sauvegarder lead entrant", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "💾 Sauvegarder lead entrant": {
+      "main": [
+        [{ "node": "✅ Réponse webhook (200 OK)", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "tags": ["débarras", "sms", "webhook", "inbound", "téléphone"],
+  "triggerCount": 2,
+  "updatedAt": "2026-03-02T00:00:00.000Z",
+  "versionId": "1"
+}

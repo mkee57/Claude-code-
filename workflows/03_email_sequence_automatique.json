@@ -1,0 +1,356 @@
+{
+  "name": "📧 Débarras - Séquence Email Automatique",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "trigger-email",
+      "name": "⏰ Tous les jours ouvrés à 9h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Statut",
+              "lookupValue": "nouveau"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-new-leads",
+      "name": "📋 Récupérer leads 'nouveau'",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [460, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Préparer l'email personnalisé J+0 (Premier contact)\nconst lead = $input.item.json;\n\n// Personnalisation selon le type de prospect\nlet intro = '';\nlet proposition = '';\nlet objet = '';\n\nif (lead.Source === 'google_maps') {\n  // Contact B2B (agence, notaire, etc.)\n  const businessType = lead['Qualification'] || 'professionnel';\n  \n  objet = `Partenariat débarras - ${lead['Nom']} × [Votre Société]`;\n  intro = `Bonjour,\n\nEn tant que professionnels de l'immobilier/du patrimoine, vous faites régulièrement face à des biens qui nécessitent un débarras complet avant vente, mise en location ou succession.`;\n  \n  proposition = `**Notre proposition de partenariat :**\n- Débarras complet en 24-48h chrono\n- Devis gratuit sous 2h\n- Prise en charge de tous types de mobilier et encombrants\n- Certificat de traitement pour vos dossiers\n- Commission de partenariat pour chaque client recommandé\n\nNous travaillons déjà avec plus de 50 professionnels dans votre secteur.`;\n} else {\n  // Contact particulier (depuis LeBonCoin)\n  objet = `Votre débarras - Devis gratuit en 2h`;\n  intro = `Bonjour,\n\nJ'ai vu que vous cherchiez de l'aide pour vider votre logement. C'est exactement notre spécialité !`;\n  \n  proposition = `**Ce qu'on vous propose :**\n- Débarras complet ou partiel\n- On vient évaluer GRATUITEMENT\n- Prix fixe, pas de surprises\n- Disponible dès demain\n- On s'occupe de tout : on trie, on charge, on emmène\n\nPas besoin de bouger le petit doigt !`;\n}\n\nconst emailData = {\n  to: lead['Email'] || '',\n  nom: lead['Nom'],\n  subject: objet,\n  step: 'J0_premier_contact',\n  html_body: `\n<html>\n<body style=\"font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333;\">\n  <div style=\"background: #2c5f2e; padding: 20px; border-radius: 8px 8px 0 0;\">\n    <h2 style=\"color: white; margin: 0;\">🏠 [VOTRE SOCIÉTÉ DE DÉBARRAS]</h2>\n    <p style=\"color: #a8d5a2; margin: 5px 0 0;\">Experts du débarras depuis 2015</p>\n  </div>\n  \n  <div style=\"padding: 30px; background: #fff; border: 1px solid #e0e0e0;\">\n    ${intro.replace(/\\n/g, '<br>')}\n    <br><br>\n    ${proposition.replace(/\\*\\*(.*?)\\*\\*/g, '<strong>$1</strong>').replace(/\\n/g, '<br>')}\n    <br><br>\n    \n    <div style=\"background: #f9f9f9; border-left: 4px solid #2c5f2e; padding: 15px; margin: 20px 0;\">\n      <strong>📞 Pour un devis GRATUIT et IMMÉDIAT :</strong><br>\n      👉 Appelez-nous au <strong>0X XX XX XX XX</strong><br>\n      👉 Ou répondez directement à cet email\n    </div>\n    \n    <p>Cordialement,<br>\n    <strong>[Votre Prénom]</strong><br>\n    [Votre Société] | Débarras & Vide-Maison<br>\n    📞 0X XX XX XX XX | 🌐 www.votre-site.fr</p>\n  </div>\n  \n  <div style=\"padding: 10px; background: #f5f5f5; text-align: center; font-size: 12px; color: #999; border-radius: 0 0 8px 8px;\">\n    <a href=\"UNSUBSCRIBE_URL\" style=\"color: #999;\">Se désabonner</a>\n  </div>\n</body>\n</html>`,\n  lead_data: lead\n};\n\nreturn [{ json: emailData }];"
+      },
+      "id": "prepare-email-j0",
+      "name": "✍️ Préparer Email J+0 (1er contact)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {},
+          "conditions": [
+            {
+              "id": "has-email",
+              "leftValue": "={{ $json.to }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-email",
+      "name": "✅ A une adresse email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "contact@votre-debarras.fr",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html_body }}",
+        "options": {
+          "replyTo": "contact@votre-debarras.fr"
+        }
+      },
+      "id": "send-email-j0",
+      "name": "📧 Envoyer Email J+0",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1120, 200],
+      "credentials": {
+        "smtp": {
+          "id": "smtp-credentials",
+          "name": "SMTP Gmail/OVH"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Statut": "email_j0_envoyé",
+            "Date Dernier Contact": "={{ $now.toISO() }}",
+            "Prochaine Action": "Relance J+3",
+            "Date Prochaine Action": "={{ $now.plus({days: 3}).toISO() }}"
+          }
+        },
+        "where": {
+          "values": [
+            {
+              "column": "Nom",
+              "value": "={{ $json.lead_data['Nom'] }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "update-lead-status",
+      "name": "🔄 MAJ statut lead",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1340, 200],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Statut",
+              "lookupValue": "email_j0_envoyé"
+            },
+            {
+              "lookupColumn": "Prochaine Action",
+              "lookupValue": "Relance J+3"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-leads-j3",
+      "name": "📋 Leads pour relance J+3",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [460, 500],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Relance J+3 - Email de suivi avec preuve sociale\nconst lead = $input.item.json;\nconst dateAction = new Date(lead['Date Prochaine Action']);\nconst today = new Date();\n\n// Vérifier que c'est bien le bon moment\nif (today < dateAction) {\n  return []; // Pas encore le moment\n}\n\nconst emailData = {\n  to: lead['Email'] || '',\n  nom: lead['Nom'],\n  subject: `Re: Débarras - Avez-vous eu le temps d'y réfléchir ?`,\n  step: 'J3_relance',\n  html_body: `\n<html>\n<body style=\"font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333;\">\n  <div style=\"background: #2c5f2e; padding: 20px; border-radius: 8px 8px 0 0;\">\n    <h2 style=\"color: white; margin: 0;\">🏠 [VOTRE SOCIÉTÉ]</h2>\n  </div>\n  <div style=\"padding: 30px; background: #fff; border: 1px solid #e0e0e0;\">\n    <p>Bonjour,</p>\n    <p>Je me permets de revenir vers vous suite à mon précédent message concernant notre service de débarras.</p>\n    \n    <div style=\"background: #fff8e1; border: 1px solid #ffc107; border-radius: 8px; padding: 15px; margin: 20px 0;\">\n      <strong>⭐ Ce que disent nos clients :</strong><br><br>\n      <em>\"Intervention en 24h, équipe sérieuse, maison entièrement vidée. Je recommande !\"</em><br>\n      — Marie D., Paris 15e<br><br>\n      <em>\"Service impeccable pour la succession de ma mère. Professionnels et humains.\"</em><br>\n      — Jean-Pierre M., Lyon\n    </div>\n    \n    <p><strong>Notre engagement :</strong></p>\n    <ul>\n      <li>✅ Devis gratuit et sans engagement en 2h</li>\n      <li>✅ Intervention rapide (48h maxi)</li>\n      <li>✅ Tarifs transparents, pas de mauvaises surprises</li>\n      <li>✅ On récupère aussi le mobilier de valeur</li>\n    </ul>\n    \n    <div style=\"text-align: center; margin: 25px 0;\">\n      <a href=\"tel:0XXXXXXXXX\" style=\"background: #2c5f2e; color: white; padding: 12px 30px; border-radius: 25px; text-decoration: none; font-weight: bold; display: inline-block;\">\n        📞 Appelez-nous maintenant\n      </a>\n    </div>\n    \n    <p>Bien cordialement,<br>\n    <strong>[Votre Prénom]</strong></p>\n  </div>\n</body>\n</html>`,\n  lead_data: lead\n};\n\nreturn [{ json: emailData }];"
+      },
+      "id": "prepare-email-j3",
+      "name": "✍️ Préparer Email J+3 (Relance preuve sociale)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 500]
+    },
+    {
+      "parameters": {
+        "fromEmail": "contact@votre-debarras.fr",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html_body }}",
+        "options": {}
+      },
+      "id": "send-email-j3",
+      "name": "📧 Envoyer Relance J+3",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [900, 500],
+      "credentials": {
+        "smtp": {
+          "id": "smtp-credentials",
+          "name": "SMTP Gmail/OVH"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "Statut",
+              "lookupValue": "email_j3_envoyé"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-leads-j7",
+      "name": "📋 Leads pour dernière relance J+7",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [460, 700],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Email J+7 - Offre limitée dans le temps (urgence)\nconst lead = $input.item.json;\n\nconst emailData = {\n  to: lead['Email'] || '',\n  nom: lead['Nom'],\n  subject: `⏰ Offre spéciale valable jusqu'à vendredi - ${lead['Nom']}`,\n  step: 'J7_offre_limitee',\n  html_body: `\n<html>\n<body style=\"font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333;\">\n  <div style=\"background: #c0392b; padding: 20px; border-radius: 8px 8px 0 0;\">\n    <h2 style=\"color: white; margin: 0;\">⏰ Offre à durée limitée</h2>\n    <p style=\"color: #ffb3b3; margin: 5px 0 0;\">Valable jusqu'à vendredi 18h uniquement</p>\n  </div>\n  <div style=\"padding: 30px; background: #fff; border: 1px solid #e0e0e0;\">\n    <p>Bonjour,</p>\n    <p>C'est mon dernier message, je ne veux pas vous importuner.</p>\n    \n    <div style=\"background: #ffeaa7; border: 2px dashed #fdcb6e; border-radius: 8px; padding: 20px; margin: 20px 0; text-align: center;\">\n      <strong style=\"font-size: 18px;\">🎁 OFFRE SPÉCIALE - Cette semaine uniquement</strong><br><br>\n      <span style=\"font-size: 24px; color: #c0392b; font-weight: bold;\">-15% sur votre devis</span><br>\n      <span style=\"font-size: 14px; color: #666;\">+ Évacuation des encombrants OFFERTE</span>\n    </div>\n    \n    <p>Que ce soit pour :</p>\n    <ul>\n      <li>Une succession ou un héritage</li>\n      <li>Un déménagement</li>\n      <li>Une vente immobilière</li>\n      <li>Un simple nettoyage</li>\n    </ul>\n    \n    <p>On s'adapte à votre situation et votre budget.</p>\n    \n    <div style=\"text-align: center; margin: 25px 0;\">\n      <a href=\"tel:0XXXXXXXXX\" style=\"background: #c0392b; color: white; padding: 15px 40px; border-radius: 25px; text-decoration: none; font-weight: bold; font-size: 16px; display: inline-block;\">\n        📞 Profiter de l'offre : 0X XX XX XX XX\n      </a>\n    </div>\n    \n    <p style=\"color: #999; font-size: 12px;\">Cette offre expire vendredi à 18h. Sans réponse, je n'insisterai plus et vous souhaitera bonne continuation.</p>\n    \n    <p>Bien à vous,<br>\n    <strong>[Votre Prénom]</strong></p>\n  </div>\n</body>\n</html>`,\n  lead_data: lead\n};\n\nreturn [{ json: emailData }];"
+      },
+      "id": "prepare-email-j7",
+      "name": "✍️ Préparer Email J+7 (Offre limitée)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 700]
+    },
+    {
+      "parameters": {
+        "fromEmail": "contact@votre-debarras.fr",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html_body }}",
+        "options": {}
+      },
+      "id": "send-email-j7",
+      "name": "📧 Envoyer Email J+7 Final",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [900, 700],
+      "credentials": {
+        "smtp": {
+          "id": "smtp-credentials",
+          "name": "SMTP Gmail/OVH"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "⏰ Tous les jours ouvrés à 9h": {
+      "main": [
+        [
+          { "node": "📋 Récupérer leads 'nouveau'", "type": "main", "index": 0 },
+          { "node": "📋 Leads pour relance J+3", "type": "main", "index": 0 },
+          { "node": "📋 Leads pour dernière relance J+7", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "📋 Récupérer leads 'nouveau'": {
+      "main": [
+        [{ "node": "✍️ Préparer Email J+0 (1er contact)", "type": "main", "index": 0 }]
+      ]
+    },
+    "✍️ Préparer Email J+0 (1er contact)": {
+      "main": [
+        [{ "node": "✅ A une adresse email?", "type": "main", "index": 0 }]
+      ]
+    },
+    "✅ A une adresse email?": {
+      "main": [
+        [{ "node": "📧 Envoyer Email J+0", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "📧 Envoyer Email J+0": {
+      "main": [
+        [{ "node": "🔄 MAJ statut lead", "type": "main", "index": 0 }]
+      ]
+    },
+    "📋 Leads pour relance J+3": {
+      "main": [
+        [{ "node": "✍️ Préparer Email J+3 (Relance preuve sociale)", "type": "main", "index": 0 }]
+      ]
+    },
+    "✍️ Préparer Email J+3 (Relance preuve sociale)": {
+      "main": [
+        [{ "node": "📧 Envoyer Relance J+3", "type": "main", "index": 0 }]
+      ]
+    },
+    "📋 Leads pour dernière relance J+7": {
+      "main": [
+        [{ "node": "✍️ Préparer Email J+7 (Offre limitée)", "type": "main", "index": 0 }]
+      ]
+    },
+    "✍️ Préparer Email J+7 (Offre limitée)": {
+      "main": [
+        [{ "node": "📧 Envoyer Email J+7 Final", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "tags": ["débarras", "email", "séquence", "prospection"],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-02T00:00:00.000Z",
+  "versionId": "1"
+}

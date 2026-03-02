@@ -1,0 +1,131 @@
+{
+  "name": "📊 Débarras - Reporting Hebdomadaire & KPIs",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 18 * * 5"
+            }
+          ]
+        }
+      },
+      "id": "trigger-report",
+      "name": "⏰ Vendredi 18h - Rapport hebdo",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "get-all-leads",
+      "name": "📋 Récupérer tous les leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [460, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Calculer les KPIs de la semaine\nconst allLeads = $input.all().map(i => i.json);\nconst now = new Date();\nconst oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);\n\n// Leads de la semaine\nconst weekLeads = allLeads.filter(l => {\n  const created = new Date(l['Date Création']);\n  return created >= oneWeekAgo;\n});\n\n// Stats globales\nconst stats = {\n  // Volume\n  total_leads: allLeads.length,\n  leads_semaine: weekLeads.length,\n  leads_a_chaud: allLeads.filter(l => l['Qualification'] === 'A - Chaud').length,\n  leads_b_tiede: allLeads.filter(l => l['Qualification'] === 'B - Tiède').length,\n  leads_c_froid: allLeads.filter(l => l['Qualification'] === 'C - Froid').length,\n  \n  // Par source\n  leads_google_maps: allLeads.filter(l => l['Source'] === 'google_maps').length,\n  leads_leboncoin: allLeads.filter(l => l['Source'] === 'leboncoin').length,\n  leads_site_web: allLeads.filter(l => l['Source'] === 'site_web').length,\n  \n  // Conversion\n  leads_contactes: allLeads.filter(l => l['Statut'] && l['Statut'] !== 'nouveau').length,\n  leads_devis: allLeads.filter(l => l['Statut'] === 'devis_envoyé').length,\n  leads_gagnes: allLeads.filter(l => l['Statut'] === 'gagné').length,\n  leads_perdus: allLeads.filter(l => l['Statut'] === 'perdu').length,\n  \n  // Taux\n  taux_contact: 0,\n  taux_devis: 0,\n  taux_closing: 0\n};\n\n// Calculer les taux\nif (stats.total_leads > 0) {\n  stats.taux_contact = Math.round((stats.leads_contactes / stats.total_leads) * 100);\n}\nif (stats.leads_contactes > 0) {\n  stats.taux_devis = Math.round((stats.leads_devis / stats.leads_contactes) * 100);\n}\nif (stats.leads_devis > 0) {\n  stats.taux_closing = Math.round((stats.leads_gagnes / stats.leads_devis) * 100);\n}\n\n// Générer le rapport texte\nconst rapport = `\n📊 *RAPPORT PROSPECTION - Semaine du ${oneWeekAgo.toLocaleDateString('fr-FR')}*\n\n━━━━━━━━━━━━━━━━━━━━\n📈 *NOUVEAUX LEADS CETTE SEMAINE: ${stats.leads_semaine}*\n━━━━━━━━━━━━━━━━━━━━\n\n🎯 *Pipeline Total (${stats.total_leads} leads)*\n🔴 Chaud (A): ${stats.leads_a_chaud}\n🟡 Tiède (B): ${stats.leads_b_tiede}\n🔵 Froid (C): ${stats.leads_c_froid}\n\n📡 *Sources des leads*\n🗺️ Google Maps: ${stats.leads_google_maps}\n📰 LeBonCoin: ${stats.leads_leboncoin}\n🌐 Site Web: ${stats.leads_site_web}\n\n💼 *Tunnel de conversion*\n📞 Contactés: ${stats.leads_contactes} (${stats.taux_contact}%)\n📋 Devis envoyés: ${stats.leads_devis} (${stats.taux_devis}%)\n✅ Gagnés: ${stats.leads_gagnes} (${stats.taux_closing}%)\n❌ Perdus: ${stats.leads_perdus}\n\n━━━━━━━━━━━━━━━━━━━━\n💡 *Actions recommandées semaine prochaine:*\n${stats.leads_a_chaud > 0 ? `• Rappeler ${stats.leads_a_chaud} leads chauds en priorité` : ''}\n${stats.taux_contact < 50 ? '• ⚠️ Taux de contact bas - revoir les messages' : ''}\n${stats.taux_closing < 30 ? '• ⚠️ Taux de closing à améliorer - revoir le script devis' : ''}\n━━━━━━━━━━━━━━━━━━━━\n`;\n\nreturn [{ json: { rapport, stats } }];"
+      },
+      "id": "calculate-kpis",
+      "name": "📊 Calculer KPIs semaine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "VOTRE_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.rapport }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "send-report-telegram",
+      "name": "📱 Envoyer rapport Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [900, 240],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-bot",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "reporting@votre-debarras.fr",
+        "toEmail": "vous@votre-debarras.fr",
+        "subject": "📊 Rapport Prospection Hebdomadaire - {{ $now.toFormat('dd/MM/yyyy') }}",
+        "emailType": "html",
+        "message": "<html><body style=\"font-family:Arial;max-width:700px;margin:0 auto;\">\n<div style=\"background:#2c5f2e;padding:25px;border-radius:8px 8px 0 0;\">\n  <h1 style=\"color:white;margin:0;\">📊 Rapport Hebdomadaire</h1>\n  <p style=\"color:#a8d5a2;margin:5px 0 0;\">Prospection Débarras</p>\n</div>\n<div style=\"padding:30px;background:#fff;border:1px solid #ddd;\">\n  \n  <div style=\"display:grid;grid-template-columns:1fr 1fr 1fr;gap:15px;margin-bottom:30px;\">\n    <div style=\"background:#e8f5e9;padding:20px;border-radius:8px;text-align:center;\">\n      <div style=\"font-size:32px;font-weight:bold;color:#2c5f2e;\">{{ $json.stats.leads_semaine }}</div>\n      <div style=\"color:#666;\">Nouveaux leads</div>\n    </div>\n    <div style=\"background:#fff3e0;padding:20px;border-radius:8px;text-align:center;\">\n      <div style=\"font-size:32px;font-weight:bold;color:#e65100;\">{{ $json.stats.leads_devis }}</div>\n      <div style=\"color:#666;\">Devis envoyés</div>\n    </div>\n    <div style=\"background:#e3f2fd;padding:20px;border-radius:8px;text-align:center;\">\n      <div style=\"font-size:32px;font-weight:bold;color:#1565c0;\">{{ $json.stats.leads_gagnes }}</div>\n      <div style=\"color:#666;\">Clients gagnés</div>\n    </div>\n  </div>\n  \n  <h3>🎯 Pipeline de qualification</h3>\n  <div style=\"margin:15px 0;\">\n    <div style=\"display:flex;justify-content:space-between;margin:8px 0;\">\n      <span>🔴 Leads chauds (A)</span>\n      <strong>{{ $json.stats.leads_a_chaud }}</strong>\n    </div>\n    <div style=\"display:flex;justify-content:space-between;margin:8px 0;\">\n      <span>🟡 Leads tièdes (B)</span>\n      <strong>{{ $json.stats.leads_b_tiede }}</strong>\n    </div>\n    <div style=\"display:flex;justify-content:space-between;margin:8px 0;\">\n      <span>🔵 Leads froids (C)</span>\n      <strong>{{ $json.stats.leads_c_froid }}</strong>\n    </div>\n  </div>\n  \n  <h3>📡 Sources d'acquisition</h3>\n  <div style=\"margin:15px 0;\">\n    <div style=\"display:flex;justify-content:space-between;margin:8px 0;\">\n      <span>🗺️ Google Maps</span>\n      <strong>{{ $json.stats.leads_google_maps }}</strong>\n    </div>\n    <div style=\"display:flex;justify-content:space-between;margin:8px 0;\">\n      <span>📰 LeBonCoin</span>\n      <strong>{{ $json.stats.leads_leboncoin }}</strong>\n    </div>\n    <div style=\"display:flex;justify-content:space-between;margin:8px 0;\">\n      <span>🌐 Site Web</span>\n      <strong>{{ $json.stats.leads_site_web }}</strong>\n    </div>\n  </div>\n  \n  <h3>💼 Taux de conversion</h3>\n  <div style=\"margin:15px 0;\">\n    <div style=\"display:flex;justify-content:space-between;margin:8px 0;\">\n      <span>Contact/Lead</span>\n      <strong>{{ $json.stats.taux_contact }}%</strong>\n    </div>\n    <div style=\"display:flex;justify-content:space-between;margin:8px 0;\">\n      <span>Devis/Contact</span>\n      <strong>{{ $json.stats.taux_devis }}%</strong>\n    </div>\n    <div style=\"display:flex;justify-content:space-between;margin:8px 0;\">\n      <span>Closing/Devis</span>\n      <strong>{{ $json.stats.taux_closing }}%</strong>\n    </div>\n  </div>\n  \n</div>\n</body></html>",
+        "options": {}
+      },
+      "id": "send-report-email",
+      "name": "📧 Envoyer rapport par email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [900, 380],
+      "credentials": {
+        "smtp": {
+          "id": "smtp-credentials",
+          "name": "SMTP Gmail/OVH"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "⏰ Vendredi 18h - Rapport hebdo": {
+      "main": [
+        [{ "node": "📋 Récupérer tous les leads", "type": "main", "index": 0 }]
+      ]
+    },
+    "📋 Récupérer tous les leads": {
+      "main": [
+        [{ "node": "📊 Calculer KPIs semaine", "type": "main", "index": 0 }]
+      ]
+    },
+    "📊 Calculer KPIs semaine": {
+      "main": [
+        [
+          { "node": "📱 Envoyer rapport Telegram", "type": "main", "index": 0 },
+          { "node": "📧 Envoyer rapport par email", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "tags": ["débarras", "reporting", "kpis", "analytics"],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-02T00:00:00.000Z",
+  "versionId": "1"
+}

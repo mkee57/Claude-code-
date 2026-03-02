@@ -1,0 +1,265 @@
+{
+  "name": "🔍 Débarras - Monitoring LeBonCoin & Annonces",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 */4 * * *"
+            }
+          ]
+        }
+      },
+      "id": "trigger-leboncoin",
+      "name": "⏰ Surveillance toutes les 4h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mots-clés à surveiller sur LeBonCoin et sites d'annonces\n// Ces annonces signalent des personnes qui ONT BESOIN d'un débarras\n\nconst searchKeywords = [\n  // Annonces directes\n  { keyword: 'vide maison', urgence: 'haute', type: 'besoin_direct' },\n  { keyword: 'débarras gratuit', urgence: 'haute', type: 'besoin_direct' },\n  { keyword: 'vider appartement succession', urgence: 'très haute', type: 'succession' },\n  { keyword: 'encombrants à donner', urgence: 'moyenne', type: 'gratuit' },\n  { keyword: 'meubles à donner déménagement', urgence: 'haute', type: 'déménagement' },\n  { keyword: 'vide grenier urgent', urgence: 'haute', type: 'urgent' },\n  { keyword: 'maison à vider décès', urgence: 'très haute', type: 'succession' },\n  { keyword: 'succession mobilier', urgence: 'très haute', type: 'succession' },\n  { keyword: 'cherche débarrasseur', urgence: 'très haute', type: 'demande_directe' },\n  { keyword: 'qui peut vider cave', urgence: 'haute', type: 'demande_directe' }\n];\n\n// Villes où surveiller (adaptez à votre zone)\nconst cities = [\n  { name: 'Île-de-France', code: 'r_9' },\n  { name: 'Lyon', code: 'r_2' },\n  { name: 'Marseille', code: 'r_13' }\n];\n\nconst searches = [];\nfor (const city of cities) {\n  for (const kw of searchKeywords) {\n    searches.push({\n      keyword: kw.keyword,\n      city_name: city.name,\n      city_code: city.code,\n      urgence: kw.urgence,\n      type: kw.type,\n      url_leboncoin: `https://www.leboncoin.fr/recherche?text=${encodeURIComponent(kw.keyword)}&locations=${city.code}`,\n      timestamp: new Date().toISOString()\n    });\n  }\n}\n\nreturn searches.map(s => ({ json: s }));"
+      },
+      "id": "prepare-keywords",
+      "name": "🔑 Préparer mots-clés de surveillance",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url_leboncoin }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          },
+          "headers": {
+            "parameters": [
+              {
+                "name": "User-Agent",
+                "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+              },
+              {
+                "name": "Accept-Language",
+                "value": "fr-FR,fr;q=0.9"
+              }
+            ]
+          }
+        }
+      },
+      "id": "scrape-leboncoin",
+      "name": "🕷️ Scraper les annonces",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parser les résultats HTML de LeBonCoin\n// Note: Pour une solution robuste, utilisez ScraperAPI ou Apify\n\nconst html = $input.item.json.data || '';\nconst meta = {\n  keyword: $input.item.json.keyword,\n  urgence: $input.item.json.urgence,\n  type: $input.item.json.type,\n  city: $input.item.json.city_name\n};\n\n// Extraction basique des annonces depuis le JSON embarqué dans la page\nconst jsonMatches = html.match(/__NEXT_DATA__[^>]*>([^<]+)</);\nlet annonces = [];\n\ntry {\n  if (jsonMatches && jsonMatches[1]) {\n    const pageData = JSON.parse(jsonMatches[1]);\n    const listings = pageData?.props?.pageProps?.searchData?.ads || [];\n    \n    annonces = listings.slice(0, 10).map(ad => ({\n      id: ad.list_id || ad.id,\n      title: ad.subject || ad.title,\n      price: ad.price?.[0] || 'Gratuit',\n      location: ad.location?.city || meta.city,\n      date: ad.first_publication_date || new Date().toISOString(),\n      url: `https://www.leboncoin.fr/annonces/${ad.list_id}`,\n      description_preview: (ad.body || '').substring(0, 200),\n      urgence: meta.urgence,\n      keyword_source: meta.keyword,\n      lead_type: meta.type,\n      status: 'à_contacter',\n      source: 'leboncoin'\n    }));\n  }\n} catch(e) {\n  // Si parsing échoue, log l'erreur\n  return [{ json: { error: true, message: e.message, keyword: meta.keyword } }];\n}\n\nif (annonces.length === 0) {\n  return [{ json: { no_results: true, keyword: meta.keyword } }];\n}\n\nreturn annonces.map(a => ({ json: a }));"
+      },
+      "id": "parse-results",
+      "name": "📰 Parser les annonces",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "not-error",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            },
+            {
+              "id": "has-results",
+              "leftValue": "={{ $json.no_results }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-valid",
+      "name": "✅ Filtrer résultats valides",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "urgence-filter",
+              "leftValue": "={{ $json.urgence }}",
+              "rightValue": "très haute",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "filter-urgent",
+      "name": "🚨 Urgence très haute?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 240]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "VOTRE_TELEGRAM_CHAT_ID",
+        "text": "🚨 *ANNONCE URGENTE - DÉBARRAS*\n\n📌 *Titre:* {{ $json.title }}\n📍 *Lieu:* {{ $json.location }}\n💰 *Prix:* {{ $json.price }}\n🔑 *Type:* {{ $json.lead_type }}\n\n📝 *Aperçu:*\n{{ $json.description_preview }}\n\n🔗 [Voir l'annonce]({{ $json.url }})\n\n⚡ Mot-clé: {{ $json.keyword_source }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-alert",
+      "name": "📱 Alerte Telegram URGENTE",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1560, 160],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-bot",
+          "name": "Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Annonces_Prospects",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ID Annonce": "={{ $json.id }}",
+            "Titre": "={{ $json.title }}",
+            "Lieu": "={{ $json.location }}",
+            "Prix": "={{ $json.price }}",
+            "URL": "={{ $json.url }}",
+            "Urgence": "={{ $json.urgence }}",
+            "Type Lead": "={{ $json.lead_type }}",
+            "Source": "leboncoin",
+            "Statut": "nouveau",
+            "Date": "={{ $json.date }}",
+            "Aperçu": "={{ $json.description_preview }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-annonce",
+      "name": "💾 Sauvegarder l'annonce",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1560, 380],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 3,
+        "unit": "seconds"
+      },
+      "id": "rate-limit-lb",
+      "name": "⏱️ Pause anti-blocage (3s)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [680, 500]
+    }
+  ],
+  "connections": {
+    "⏰ Surveillance toutes les 4h": {
+      "main": [
+        [{ "node": "🔑 Préparer mots-clés de surveillance", "type": "main", "index": 0 }]
+      ]
+    },
+    "🔑 Préparer mots-clés de surveillance": {
+      "main": [
+        [{ "node": "⏱️ Pause anti-blocage (3s)", "type": "main", "index": 0 }]
+      ]
+    },
+    "⏱️ Pause anti-blocage (3s)": {
+      "main": [
+        [{ "node": "🕷️ Scraper les annonces", "type": "main", "index": 0 }]
+      ]
+    },
+    "🕷️ Scraper les annonces": {
+      "main": [
+        [{ "node": "📰 Parser les annonces", "type": "main", "index": 0 }]
+      ]
+    },
+    "📰 Parser les annonces": {
+      "main": [
+        [{ "node": "✅ Filtrer résultats valides", "type": "main", "index": 0 }]
+      ]
+    },
+    "✅ Filtrer résultats valides": {
+      "main": [
+        [{ "node": "🚨 Urgence très haute?", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "🚨 Urgence très haute?": {
+      "main": [
+        [
+          { "node": "📱 Alerte Telegram URGENTE", "type": "main", "index": 0 },
+          { "node": "💾 Sauvegarder l'annonce", "type": "main", "index": 0 }
+        ],
+        [{ "node": "💾 Sauvegarder l'annonce", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "tags": ["débarras", "leboncoin", "monitoring", "annonces"],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-02T00:00:00.000Z",
+  "versionId": "1"
+}

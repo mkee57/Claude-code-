@@ -1,0 +1,316 @@
+{
+  "name": "🏠 Débarras - Génération Leads Google Maps",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "trigger-schedule",
+      "name": "⏰ Déclencheur Hebdomadaire (Lundi 8h)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Définir les catégories de prospects cibles pour le débarras\n// Les meilleures sources de leads pour ce métier :\n// 1. Agences immobilières (gèrent des biens à vider)\n// 2. Études notariales (successions)\n// 3. EHPAD/Maisons de retraite (déménagements)\n// 4. Promoteurs immobiliers\n// 5. Gestionnaires de copropriété\n\nconst targetCategories = [\n  {\n    type: 'agence_immobiliere',\n    keyword: 'agence immobilière',\n    priority: 1,\n    conversionRate: 'haute'\n  },\n  {\n    type: 'notaire',\n    keyword: 'notaire étude notariale',\n    priority: 1,\n    conversionRate: 'très haute'\n  },\n  {\n    type: 'ehpad',\n    keyword: 'EHPAD maison de retraite résidence seniors',\n    priority: 2,\n    conversionRate: 'haute'\n  },\n  {\n    type: 'promoteur',\n    keyword: 'promoteur immobilier constructeur',\n    priority: 2,\n    conversionRate: 'moyenne'\n  },\n  {\n    type: 'syndic',\n    keyword: 'syndic copropriété gestionnaire',\n    priority: 3,\n    conversionRate: 'moyenne'\n  },\n  {\n    type: 'commissaire_priseur',\n    keyword: 'commissaire priseur vente aux enchères',\n    priority: 1,\n    conversionRate: 'très haute'\n  }\n];\n\n// Zones géographiques à cibler (adaptez à votre zone d'intervention)\nconst targetCities = [\n  'Paris', 'Lyon', 'Marseille', 'Toulouse', 'Nice',\n  'Nantes', 'Strasbourg', 'Montpellier', 'Bordeaux', 'Lille'\n];\n\nconst searchQueries = [];\nfor (const city of targetCities) {\n  for (const cat of targetCategories) {\n    searchQueries.push({\n      query: `${cat.keyword} ${city}`,\n      city: city,\n      category: cat.type,\n      priority: cat.priority,\n      conversionRate: cat.conversionRate\n    });\n  }\n}\n\nreturn searchQueries.map(q => ({ json: q }));"
+      },
+      "id": "prepare-queries",
+      "name": "📋 Préparer les requêtes de recherche",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "split-batches",
+      "name": "Traiter une par une",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://maps.googleapis.com/maps/api/place/textsearch/json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $json.query }}"
+            },
+            {
+              "name": "language",
+              "value": "fr"
+            },
+            {
+              "name": "region",
+              "value": "fr"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "google-maps-search",
+      "name": "🗺️ Recherche Google Maps API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "google-maps-api-key",
+          "name": "Google Maps API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extraire et formater les résultats Google Maps\nconst results = $input.item.json.results || [];\nconst searchMeta = $input.item.json;\n\nconst leads = [];\nfor (const place of results) {\n  if (!place.name) continue;\n  \n  const lead = {\n    // Infos de base\n    business_name: place.name,\n    address: place.formatted_address || '',\n    place_id: place.place_id,\n    \n    // Score de fiabilité (1-5 étoiles)\n    rating: place.rating || 0,\n    total_reviews: place.user_ratings_total || 0,\n    \n    // Statut\n    business_status: place.business_status || 'UNKNOWN',\n    \n    // Métadonnées pour qualification\n    source: 'google_maps',\n    lead_status: 'nouveau',\n    score_priorite: 0,\n    date_creation: new Date().toISOString(),\n    \n    // Pour récupérer les détails\n    needs_enrichment: true\n  };\n  \n  // Scoring automatique basé sur les avis\n  if (place.user_ratings_total > 50) lead.score_priorite += 2;\n  if (place.rating >= 4.0) lead.score_priorite += 1;\n  if (place.business_status === 'OPERATIONAL') lead.score_priorite += 2;\n  \n  leads.push(lead);\n}\n\nreturn leads.map(l => ({ json: l }));"
+      },
+      "id": "extract-results",
+      "name": "📊 Extraire les résultats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://maps.googleapis.com/maps/api/place/details/json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "place_id",
+              "value": "={{ $json.place_id }}"
+            },
+            {
+              "name": "fields",
+              "value": "name,formatted_phone_number,website,email,opening_hours,international_phone_number"
+            },
+            {
+              "name": "language",
+              "value": "fr"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-place-details",
+      "name": "📞 Récupérer détails (tel, site web)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 300],
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "google-maps-api-key",
+          "name": "Google Maps API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fusionner les données de base et les détails\nconst details = $input.item.json.result || {};\nconst previousData = $input.item.json;\n\nconst enrichedLead = {\n  ...previousData,\n  phone: details.formatted_phone_number || details.international_phone_number || '',\n  website: details.website || '',\n  is_open_now: details.opening_hours?.open_now || null,\n  \n  // Qualification du lead\n  has_phone: !!(details.formatted_phone_number || details.international_phone_number),\n  has_website: !!details.website,\n  \n  // Score final\n  score_contact: 0\n};\n\n// Bonus si on a le téléphone\nif (enrichedLead.has_phone) enrichedLead.score_contact += 3;\nif (enrichedLead.has_website) enrichedLead.score_contact += 1;\n\n// Score total\nenrichedLead.score_total = enrichedLead.score_priorite + enrichedLead.score_contact;\n\n// Qualification finale\nif (enrichedLead.score_total >= 7) enrichedLead.qualification = 'A - Chaud';\nelse if (enrichedLead.score_total >= 4) enrichedLead.qualification = 'B - Tiède';\nelse enrichedLead.qualification = 'C - Froid';\n\nreturn [{ json: enrichedLead }];"
+      },
+      "id": "enrich-lead",
+      "name": "✨ Enrichir et scorer le lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-phone",
+              "leftValue": "={{ $json.has_phone }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-with-phone",
+      "name": "🔍 Filtrer: A un téléphone?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Nom": "={{ $json.business_name }}",
+            "Téléphone": "={{ $json.phone }}",
+            "Adresse": "={{ $json.address }}",
+            "Site Web": "={{ $json.website }}",
+            "Note Google": "={{ $json.rating }}",
+            "Nb Avis": "={{ $json.total_reviews }}",
+            "Score": "={{ $json.score_total }}",
+            "Qualification": "={{ $json.qualification }}",
+            "Statut": "nouveau",
+            "Date Création": "={{ $json.date_creation }}",
+            "Source": "google_maps"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-to-sheets",
+      "name": "💾 Sauvegarder dans Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [2000, 240],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "VOTRE_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Leads_Sans_Contact",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Nom": "={{ $json.business_name }}",
+            "Adresse": "={{ $json.address }}",
+            "Site Web": "={{ $json.website }}",
+            "Note Google": "={{ $json.rating }}",
+            "Action Requise": "Trouver contact manuellement",
+            "Date": "={{ $json.date_creation }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-no-contact",
+      "name": "📝 Sauvegarder sans contact",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [2000, 420],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "rate-limit",
+      "name": "⏱️ Anti rate-limit (2s)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1120, 480]
+    }
+  ],
+  "connections": {
+    "⏰ Déclencheur Hebdomadaire (Lundi 8h)": {
+      "main": [
+        [{ "node": "📋 Préparer les requêtes de recherche", "type": "main", "index": 0 }]
+      ]
+    },
+    "📋 Préparer les requêtes de recherche": {
+      "main": [
+        [{ "node": "Traiter une par une", "type": "main", "index": 0 }]
+      ]
+    },
+    "Traiter une par une": {
+      "main": [
+        [{ "node": "🗺️ Recherche Google Maps API", "type": "main", "index": 0 }]
+      ]
+    },
+    "🗺️ Recherche Google Maps API": {
+      "main": [
+        [{ "node": "📊 Extraire les résultats", "type": "main", "index": 0 }]
+      ]
+    },
+    "📊 Extraire les résultats": {
+      "main": [
+        [{ "node": "⏱️ Anti rate-limit (2s)", "type": "main", "index": 0 }]
+      ]
+    },
+    "⏱️ Anti rate-limit (2s)": {
+      "main": [
+        [{ "node": "📞 Récupérer détails (tel, site web)", "type": "main", "index": 0 }]
+      ]
+    },
+    "📞 Récupérer détails (tel, site web)": {
+      "main": [
+        [{ "node": "✨ Enrichir et scorer le lead", "type": "main", "index": 0 }]
+      ]
+    },
+    "✨ Enrichir et scorer le lead": {
+      "main": [
+        [{ "node": "🔍 Filtrer: A un téléphone?", "type": "main", "index": 0 }]
+      ]
+    },
+    "🔍 Filtrer: A un téléphone?": {
+      "main": [
+        [{ "node": "💾 Sauvegarder dans Google Sheets", "type": "main", "index": 0 }],
+        [{ "node": "📝 Sauvegarder sans contact", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": "error-handler-workflow"
+  },
+  "staticData": null,
+  "tags": ["débarras", "prospection", "lead-generation"],
+  "triggerCount": 1,
+  "updatedAt": "2026-03-02T00:00:00.000Z",
+  "versionId": "1"
+}
