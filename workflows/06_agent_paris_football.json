@@ -1,0 +1,737 @@
+{
+  "name": "🏆 Agent Paris Football - Analyse Quotidienne",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## ⚙️ CONFIGURATION OBLIGATOIRE\n\n### 1. API-Football (RapidAPI)\n- S'inscrire sur **rapidapi.com**\n- Chercher \"API-Football\" et s'abonner\n- Créer credential N8N → **HTTP Header Auth**\n  - Name: `X-RapidAPI-Key`\n  - Value: `VOTRE_CLE_RAPIDAPI`\n- Assigner aux nœuds HTTP API-Football\n\n### 2. OpenAI\n- Clé API sur **platform.openai.com**\n- Remplacer `VOTRE_CLE_OPENAI` dans le nœud GPT-4o\n- Modèle recommandé : `gpt-4o`\n\n### 3. Telegram Bot\n- Créer bot via **@BotFather** → `/newbot`\n- Récupérer le token\n- Trouver Chat ID via **@userinfobot**\n- Configurer credential N8N → **Telegram API**\n- Remplacer `VOTRE_TELEGRAM_CHAT_ID`\n\n### 4. html2pdf.app\n- Créer compte gratuit sur **html2pdf.app**\n- Récupérer la clé API\n- Remplacer `VOTRE_HTML2PDF_KEY`\n\n### 5. Fuseau horaire\n- Le trigger est configuré sur **6h UTC** (= 7h Paris en hiver)\n- En été (CEST), modifier en `0 5 * * *` pour rester à 7h Paris",
+        "height": 560,
+        "width": 420,
+        "color": 4
+      },
+      "id": "sticky-config",
+      "name": "📋 Guide Configuration",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [180, 800]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * *"
+            }
+          ]
+        }
+      },
+      "id": "n1-trigger",
+      "name": "⏰ 7h00 Quotidien (Paris)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [180, 460],
+      "notes": "6h UTC = 7h heure de Paris (hiver). Modifier en 0 5 * * * pour l'heure d'été."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Préparation de la date et des métadonnées\nconst now = new Date();\nconst today = now.toISOString().split('T')[0];\nconst day = String(now.getDate()).padStart(2, '0');\nconst month = String(now.getMonth() + 1).padStart(2, '0');\nconst year = now.getFullYear();\nconst todayFR = day + '-' + month + '-' + year;\n\n// Saison de football (commence en été)\nconst season = (now.getMonth() >= 7) ? year : year - 1;\n\nreturn [{\n  json: {\n    today: today,\n    todayFR: todayFR,\n    season: String(season),\n    timestamp: now.getTime()\n  }\n}];"
+      },
+      "id": "n2-date",
+      "name": "📅 Préparer Date & Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [380, 460]
+    },
+    {
+      "parameters": {
+        "url": "https://api-football-v1.p.rapidapi.com/v3/fixtures",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-RapidAPI-Key",
+              "value": "VOTRE_CLE_RAPIDAPI"
+            },
+            {
+              "name": "X-RapidAPI-Host",
+              "value": "api-football-v1.p.rapidapi.com"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "date",
+              "value": "={{ $json.today }}"
+            },
+            {
+              "name": "timezone",
+              "value": "Europe/Paris"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "n3-fixtures",
+      "name": "⚽ Récupérer Matchs du Jour",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [580, 460],
+      "notes": "Récupère tous les matchs du jour via API-Football (RapidAPI)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filtrer et sélectionner les meilleurs matchs du jour\nconst apiResponse = $json;\nconst dateConfig = $('📅 Préparer Date & Config').first().json;\n\nif (!apiResponse.response || apiResponse.response.length === 0) {\n  return [{ json: { fixtureId: null, noMatches: true } }];\n}\n\n// Ligues prioritaires (ordre d'importance)\nconst leaguePriority = {\n  2: 1,   // Champions League\n  3: 2,   // Europa League\n  848: 3, // Conference League\n  39: 4,  // Premier League\n  140: 5, // La Liga\n  135: 6, // Serie A\n  78: 7,  // Bundesliga\n  61: 8,  // Ligue 1\n  62: 9,  // Ligue 2\n  65: 10, // Coupe de la Ligue\n  66: 11  // Coupe de France\n};\n\nconst validLeagues = Object.keys(leaguePriority).map(Number);\n\n// Filtrer : ligues majeures, matchs pas encore joués\nconst fixtures = apiResponse.response\n  .filter(f => {\n    return validLeagues.includes(f.league.id) &&\n           ['NS', 'TBD'].includes(f.fixture.status.short);\n  })\n  .sort((a, b) => {\n    const pa = leaguePriority[a.league.id] || 99;\n    const pb = leaguePriority[b.league.id] || 99;\n    return pa - pb;\n  })\n  .slice(0, 5); // Max 5 matchs pour respecter les quotas API\n\nif (fixtures.length === 0) {\n  return [{ json: { fixtureId: null, noMatches: true } }];\n}\n\n// Un item par match\nreturn fixtures.map(f => ({\n  json: {\n    fixtureId: f.fixture.id,\n    date: f.fixture.date,\n    venue: f.fixture.venue ? f.fixture.venue.name : 'Stade inconnu',\n    city: f.fixture.venue ? f.fixture.venue.city : '',\n    homeTeam: {\n      id: f.teams.home.id,\n      name: f.teams.home.name,\n      logo: f.teams.home.logo\n    },\n    awayTeam: {\n      id: f.teams.away.id,\n      name: f.teams.away.name,\n      logo: f.teams.away.logo\n    },\n    league: {\n      id: f.league.id,\n      name: f.league.name,\n      country: f.league.country,\n      logo: f.league.logo,\n      round: f.league.round\n    },\n    season: dateConfig.season,\n    today: dateConfig.today,\n    todayFR: dateConfig.todayFR,\n    noMatches: false\n  }\n}));"
+      },
+      "id": "n4-filter",
+      "name": "🔍 Filtrer & Sélectionner Matchs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [780, 460]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-fixture-id",
+              "leftValue": "={{ $json.fixtureId }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "n5-check",
+      "name": "❓ Des Matchs Trouvés ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [980, 460]
+    },
+    {
+      "parameters": {
+        "url": "https://api-football-v1.p.rapidapi.com/v3/fixtures/headtohead",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-RapidAPI-Key",
+              "value": "VOTRE_CLE_RAPIDAPI"
+            },
+            {
+              "name": "X-RapidAPI-Host",
+              "value": "api-football-v1.p.rapidapi.com"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "h2h",
+              "value": "={{ $json.homeTeam.id }}-{{ $json.awayTeam.id }}"
+            },
+            {
+              "name": "last",
+              "value": "8"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "n6-h2h",
+      "name": "🔄 H2H - Confrontations Directes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 460],
+      "notes": "Historique des 8 derniers matchs entre les deux équipes"
+    },
+    {
+      "parameters": {
+        "url": "https://api-football-v1.p.rapidapi.com/v3/teams/statistics",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-RapidAPI-Key",
+              "value": "VOTRE_CLE_RAPIDAPI"
+            },
+            {
+              "name": "X-RapidAPI-Host",
+              "value": "api-football-v1.p.rapidapi.com"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "team",
+              "value": "={{ $('🔍 Filtrer & Sélectionner Matchs').item.json.homeTeam.id }}"
+            },
+            {
+              "name": "league",
+              "value": "={{ $('🔍 Filtrer & Sélectionner Matchs').item.json.league.id }}"
+            },
+            {
+              "name": "season",
+              "value": "={{ $('🔍 Filtrer & Sélectionner Matchs').item.json.season }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "n7-home-stats",
+      "name": "📊 Stats Équipe Domicile",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1380, 460],
+      "notes": "Statistiques complètes de la saison de l'équipe domicile"
+    },
+    {
+      "parameters": {
+        "url": "https://api-football-v1.p.rapidapi.com/v3/teams/statistics",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-RapidAPI-Key",
+              "value": "VOTRE_CLE_RAPIDAPI"
+            },
+            {
+              "name": "X-RapidAPI-Host",
+              "value": "api-football-v1.p.rapidapi.com"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "team",
+              "value": "={{ $('🔍 Filtrer & Sélectionner Matchs').item.json.awayTeam.id }}"
+            },
+            {
+              "name": "league",
+              "value": "={{ $('🔍 Filtrer & Sélectionner Matchs').item.json.league.id }}"
+            },
+            {
+              "name": "season",
+              "value": "={{ $('🔍 Filtrer & Sélectionner Matchs').item.json.season }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "n8-away-stats",
+      "name": "📊 Stats Équipe Extérieur",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1580, 460],
+      "notes": "Statistiques complètes de la saison de l'équipe extérieur"
+    },
+    {
+      "parameters": {
+        "url": "https://api-football-v1.p.rapidapi.com/v3/injuries",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-RapidAPI-Key",
+              "value": "VOTRE_CLE_RAPIDAPI"
+            },
+            {
+              "name": "X-RapidAPI-Host",
+              "value": "api-football-v1.p.rapidapi.com"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fixture",
+              "value": "={{ $('🔍 Filtrer & Sélectionner Matchs').item.json.fixtureId }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "n9-injuries",
+      "name": "🤕 Blessés & Suspendus",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 460],
+      "notes": "Joueurs blessés et suspendus pour ce match"
+    },
+    {
+      "parameters": {
+        "url": "https://api-football-v1.p.rapidapi.com/v3/players/topscorers",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-RapidAPI-Key",
+              "value": "VOTRE_CLE_RAPIDAPI"
+            },
+            {
+              "name": "X-RapidAPI-Host",
+              "value": "api-football-v1.p.rapidapi.com"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "league",
+              "value": "={{ $('🔍 Filtrer & Sélectionner Matchs').item.json.league.id }}"
+            },
+            {
+              "name": "season",
+              "value": "={{ $('🔍 Filtrer & Sélectionner Matchs').item.json.season }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "n10-scorers",
+      "name": "⚽ Top Buteurs de la Ligue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1980, 460],
+      "notes": "Top 10 buteurs de la ligue pour la saison en cours"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Compiler toutes les données pour ce match\nconst fixture = $('🔍 Filtrer & Sélectionner Matchs').item.json;\nconst h2hRaw = $('🔄 H2H - Confrontations Directes').item.json;\nconst homeRaw = $('📊 Stats Équipe Domicile').item.json;\nconst awayRaw = $('📊 Stats Équipe Extérieur').item.json;\nconst injuriesRaw = $('🤕 Blessés & Suspendus').item.json;\nconst scorersRaw = $json; // Top Buteurs (dernier nœud)\n\n// Extraire H2H\nconst h2h = (h2hRaw.response || []).slice(0, 6).map(m => ({\n  date: m.fixture.date ? m.fixture.date.split('T')[0] : 'N/A',\n  home: m.teams.home.name,\n  away: m.teams.away.name,\n  scoreHome: m.score.fulltime.home,\n  scoreAway: m.score.fulltime.away,\n  winner: m.teams.home.winner ? m.teams.home.name : (m.teams.away.winner ? m.teams.away.name : 'Nul')\n}));\n\n// Extraire stats domicile\nconst homeStats = homeRaw.response || {};\nconst homeGoalsFor = homeStats.goals ? homeStats.goals.for : null;\nconst homeGoalsAgainst = homeStats.goals ? homeStats.goals.against : null;\nconst homeBTTS = homeStats.failed_to_score ? homeStats.failed_to_score : null;\n\n// Extraire stats extérieur\nconst awayStats = awayRaw.response || {};\nconst awayGoalsFor = awayStats.goals ? awayStats.goals.for : null;\nconst awayGoalsAgainst = awayStats.goals ? awayStats.goals.against : null;\n\n// Extraire blessés\nconst injuries = (injuriesRaw.response || []).map(i => ({\n  player: i.player ? i.player.name : 'Inconnu',\n  team: i.team ? i.team.name : 'Inconnu',\n  type: i.injury ? i.injury.type : 'Blessure',\n  reason: i.injury ? i.injury.reason : ''\n}));\n\n// Top buteurs de la ligue impliqués\nconst topScorers = (scorersRaw.response || []).slice(0, 10).map(s => ({\n  name: s.player ? s.player.name : 'Inconnu',\n  team: s.statistics && s.statistics[0] ? s.statistics[0].team.name : 'Inconnu',\n  goals: s.statistics && s.statistics[0] ? s.statistics[0].goals.total : 0,\n  assists: s.statistics && s.statistics[0] ? s.statistics[0].goals.assists : 0,\n  gamesPlayed: s.statistics && s.statistics[0] ? s.statistics[0].games.appearences : 0\n})).filter(s => {\n  // Garder seulement les buteurs qui jouent dans ce match\n  return s.team === fixture.homeTeam.name || s.team === fixture.awayTeam.name;\n});\n\n// Calculer BTTS approximatif\nlet bttsEstimate = 'N/A';\nif (homeGoalsFor && homeGoalsAgainst && awayGoalsFor && awayGoalsAgainst) {\n  const homeScoreRate = homeGoalsFor.home ? (homeGoalsFor.home.total || 0) : 0;\n  const awayScoreRate = awayGoalsFor.away ? (awayGoalsFor.away.total || 0) : 0;\n  const homeConcedeRate = homeGoalsAgainst.home ? (homeGoalsAgainst.home.total || 0) : 0;\n  const awayConcedeRate = awayGoalsAgainst.away ? (awayGoalsAgainst.away.total || 0) : 0;\n  const homeGames = homeStats.fixtures ? (homeStats.fixtures.played ? homeStats.fixtures.played.home : 1) : 1;\n  const awayGames = awayStats.fixtures ? (awayStats.fixtures.played ? awayStats.fixtures.played.away : 1) : 1;\n  const avgHomeScore = homeGames > 0 ? (homeScoreRate / homeGames).toFixed(2) : 0;\n  const avgAwayScore = awayGames > 0 ? (awayScoreRate / awayGames).toFixed(2) : 0;\n  bttsEstimate = 'Dom: ' + avgHomeScore + ' buts/match | Ext: ' + avgAwayScore + ' buts/match';\n}\n\nreturn [{\n  json: {\n    match: {\n      id: fixture.fixtureId,\n      date: fixture.date,\n      venue: fixture.venue,\n      city: fixture.city,\n      homeTeam: fixture.homeTeam,\n      awayTeam: fixture.awayTeam,\n      league: fixture.league,\n      today: fixture.today,\n      todayFR: fixture.todayFR\n    },\n    h2h: h2h,\n    homeTeamStats: {\n      form: homeStats.form || 'N/A',\n      fixtures: homeStats.fixtures || {},\n      goals: {\n        for: homeGoalsFor || {},\n        against: homeGoalsAgainst || {}\n      },\n      cleanSheets: homeStats.clean_sheet || {},\n      failedToScore: homeStats.failed_to_score || {}\n    },\n    awayTeamStats: {\n      form: awayStats.form || 'N/A',\n      fixtures: awayStats.fixtures || {},\n      goals: {\n        for: awayGoalsFor || {},\n        against: awayGoalsAgainst || {}\n      },\n      cleanSheets: awayStats.clean_sheet || {},\n      failedToScore: awayStats.failed_to_score || {}\n    },\n    injuries: injuries,\n    topScorersInMatch: topScorers,\n    bttsEstimate: bttsEstimate\n  }\n}];"
+      },
+      "id": "n11-compile",
+      "name": "🧩 Compiler Données Match",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2180, 460]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Agréger toutes les données de tous les matchs et construire le prompt IA\nconst allItems = $input.all();\nconst allMatches = allItems.map(item => item.json);\n\nif (allMatches.length === 0) {\n  return [{ json: { error: 'Aucune donnée de match disponible' } }];\n}\n\nconst today = allMatches[0].match ? allMatches[0].match.today : new Date().toISOString().split('T')[0];\nconst todayFR = allMatches[0].match ? allMatches[0].match.todayFR : today;\n\n// Construire le résumé structuré pour l'IA\nconst matchesSummary = allMatches.map((m, idx) => {\n  const home = m.match.homeTeam.name;\n  const away = m.match.awayTeam.name;\n  const league = m.match.league.name + ' (' + m.match.league.country + ')';\n  const round = m.match.league.round || '';\n  const date = m.match.date;\n  const venue = m.match.venue;\n\n  // H2H résumé\n  const h2hSummary = m.h2h.map(h =>\n    h.date + ' : ' + h.home + ' ' + h.scoreHome + '-' + h.scoreAway + ' ' + h.away + ' [' + h.winner + ']'\n  ).join('\\n  ');\n\n  // Forme\n  const homeForme = m.homeTeamStats.form || 'N/A';\n  const awayForme = m.awayTeamStats.form || 'N/A';\n\n  // Stats buts\n  const homeGoalsHome = m.homeTeamStats.goals.for && m.homeTeamStats.goals.for.home ? m.homeTeamStats.goals.for.home.total + ' buts marqués à domicile' : 'N/A';\n  const homeGoalsAgainstHome = m.homeTeamStats.goals.against && m.homeTeamStats.goals.against.home ? m.homeTeamStats.goals.against.home.total + ' buts encaissés à domicile' : 'N/A';\n  const awayGoalsAway = m.awayTeamStats.goals.for && m.awayTeamStats.goals.for.away ? m.awayTeamStats.goals.for.away.total + ' buts marqués à l\\'ext.' : 'N/A';\n  const awayGoalsAgainstAway = m.awayTeamStats.goals.against && m.awayTeamStats.goals.against.away ? m.awayTeamStats.goals.against.away.total + ' buts encaissés à l\\'ext.' : 'N/A';\n\n  // Clean sheets\n  const homeCS = m.homeTeamStats.cleanSheets && m.homeTeamStats.cleanSheets.home ? m.homeTeamStats.cleanSheets.home + ' clean sheets domicile' : 'N/A';\n  const awayCS = m.awayTeamStats.cleanSheets && m.awayTeamStats.cleanSheets.away ? m.awayTeamStats.cleanSheets.away + ' clean sheets ext.' : 'N/A';\n\n  // Blessés\n  const injuriesSummary = m.injuries.length > 0\n    ? m.injuries.map(i => i.player + ' (' + i.team + ' - ' + i.type + ')').join(', ')\n    : 'Aucun blessé signalé';\n\n  // Buteurs\n  const scorersSummary = m.topScorersInMatch.length > 0\n    ? m.topScorersInMatch.map(s => s.name + ' [' + s.team + '] : ' + s.goals + ' buts en ' + s.gamesPlayed + ' matchs').join('\\n  ')\n    : 'Données buteurs non disponibles pour ce match';\n\n  return [\n    'MATCH ' + (idx + 1) + ' : ' + home + ' vs ' + away,\n    'Compétition : ' + league + ' | ' + round,\n    'Date/Heure : ' + date,\n    'Stade : ' + venue,\n    '',\n    'CONFRONTATIONS DIRECTES (H2H) :',\n    '  ' + (h2hSummary || 'Aucun H2H disponible'),\n    '',\n    'FORME RÉCENTE :',\n    '  ' + home + ' : ' + homeForme + ' (W=Victoire, D=Nul, L=Défaite)',\n    '  ' + away + ' : ' + awayForme,\n    '',\n    'STATISTIQUES DE LA SAISON :',\n    '  ' + home + ' (domicile) : ' + homeGoalsHome + ' | ' + homeGoalsAgainstHome + ' | ' + homeCS,\n    '  ' + away + ' (extérieur) : ' + awayGoalsAway + ' | ' + awayGoalsAgainstAway + ' | ' + awayCS,\n    '',\n    'ESTIMATION BTTS : ' + m.bttsEstimate,\n    '',\n    'BLESSÉS/SUSPENDUS : ' + injuriesSummary,\n    '',\n    'TOP BUTEURS DANS CE MATCH :',\n    '  ' + scorersSummary\n  ].join('\\n');\n}).join('\\n\\n' + '='.repeat(60) + '\\n\\n');\n\nreturn [{\n  json: {\n    matches: allMatches,\n    matchCount: allMatches.length,\n    today: today,\n    todayFR: todayFR,\n    matchesSummary: matchesSummary\n  }\n}];"
+      },
+      "id": "n12-aggregate",
+      "name": "🧮 Agréger & Construire Prompt IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2380, 460]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer VOTRE_CLE_OPENAI"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({\n  model: 'gpt-4o',\n  temperature: 0.25,\n  max_tokens: 4000,\n  response_format: { type: 'json_object' },\n  messages: [\n    {\n      role: 'system',\n      content: `Tu es un Agent IA expert en analyse avancée de paris sportifs football, spécialisé dans la détection de paris à très forte probabilité.\\n\\nTa mission : analyser les données statistiques fournies et identifier le pari le plus sécurisé du jour.\\n\\nRÈGLES ABSOLUES :\\n- Ne jamais inventer de données - utiliser UNIQUEMENT les données fournies\\n- Prioriser la sécurité plutôt que la grosse cote\\n- Refuser toute analyse si données insuffisantes\\n- Raisonnement étape par étape obligatoire\\n\\nPARIS AUTORISÉS (par ordre de préférence sécurité) :\\n1. Double chance (X1, X2, 12)\\n2. Moins de 3,5 buts\\n3. Plus de 1,5 buts\\n4. BTTS Oui ou Non\\n5. Buteur spécifique (titulaire probable, statistiques solides)\\n\\nRESPONSE FORMAT JSON OBLIGATOIRE :\\n{\\n  \\"analyses\\": [\\n    {\\n      \\"match\\": \\"Équipe A vs Équipe B\\",\\n      \\"competition\\": \\"Ligue 1\\",\\n      \\"heure\\": \\"20h45\\",\\n      \\"analyseBTTS\\": \\"Texte analyse BTTS détaillé\\",\\n      \\"analyseButeurs\\": \\"Texte analyse buteurs\\",\\n      \\"formeDomicile\\": \\"WDWLW\\",\\n      \\"formeExterieur\\": \\"LWDWW\\",\\n      \\"btts\\": \\"62%\\",\\n      \\"moyenneButs\\": \\"2.4\\",\\n      \\"buteurRecommande\\": \\"Nom du buteur ou null\\",\\n      \\"statsButeur\\": \\"X buts en Y matchs\\",\\n      \\"risques\\": \\"Facteurs de risque identifiés\\",\\n      \\"parisEnvisages\\": [\\"BTTS Oui\\", \\"Plus 1.5 buts\\"]\\n    }\\n  ],\\n  \\"meilleurPari\\": {\\n    \\"match\\": \\"Équipe A vs Équipe B\\",\\n    \\"type\\": \\"Plus de 1,5 buts\\",\\n    \\"description\\": \\"Justification détaillée du choix\\",\\n    \\"cote\\": \\"1.40-1.60 (estimation)\\",\\n    \\"raisonnementDetaille\\": \\"Analyse step-by-step complète\\"\\n  },\\n  \\"indiceConfiance\\": 78,\\n  \\"raisonnement\\": \\"Raisonnement global structuré étape par étape\\",\\n  \\"avertissementBankroll\\": \\"Ne misez jamais plus de 1-2% de votre bankroll sur un seul pari.\\",\\n  \\"aucuneOpportunite\\": false\\n}\\n\\nSi aucun pari suffisamment sécurisé (< 65% confiance), mettre aucuneOpportunite: true et indiceConfiance: valeur réelle.`\n    },\n    {\n      role: 'user',\n      content: `Analyse les matchs de football du ${$json.todayFR} et identifie le pari le plus sécurisé.\\n\\nDONNÉES DES ${$json.matchCount} MATCHS SÉLECTIONNÉS :\\n\\n${$json.matchesSummary}\\n\\nEffectue une analyse complète et retourne le JSON structuré demandé.`\n    }\n  ]\n}) }}",
+        "options": {}
+      },
+      "id": "n13-openai",
+      "name": "🤖 Analyse IA (GPT-4o)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2580, 460],
+      "notes": "Analyse IA complète via GPT-4o. Remplacer VOTRE_CLE_OPENAI."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parser la réponse OpenAI et générer le rapport HTML\nconst openaiResponse = $json;\nconst aggregatedData = $('🧮 Agréger & Construire Prompt IA').item.json;\nconst todayFR = aggregatedData.todayFR || new Date().toLocaleDateString('fr-FR');\n\n// Parser la réponse JSON de l'IA\nlet analysis;\ntry {\n  const content = openaiResponse.choices[0].message.content;\n  analysis = JSON.parse(content);\n} catch(e) {\n  analysis = {\n    analyses: [],\n    meilleurPari: null,\n    indiceConfiance: 0,\n    raisonnement: 'Erreur de parsing de la réponse IA.',\n    aucuneOpportunite: true\n  };\n}\n\nconst hasSafeBet = !analysis.aucuneOpportunite && analysis.indiceConfiance >= 65;\nconst confidence = analysis.indiceConfiance || 0;\n\n// Couleur selon le niveau de confiance\nconst getConfidenceColor = (pct) => {\n  if (pct >= 80) return '#4caf50';\n  if (pct >= 70) return '#8bc34a';\n  if (pct >= 60) return '#ffc107';\n  return '#f44336';\n};\nconst confColor = getConfidenceColor(confidence);\n\n// Générer les cartes d'analyse par match\nconst matchCards = (analysis.analyses || []).map(a => {\n  return `\n    <div class=\"match-card\">\n      <div class=\"match-header\">\n        <div>\n          <div class=\"match-teams\">${a.match || 'Match'}</div>\n          <div class=\"match-meta\">${a.competition || ''} ${a.heure ? '| ' + a.heure : ''}</div>\n        </div>\n      </div>\n\n      <div class=\"stats-grid\">\n        <div class=\"stat-box\">\n          <div class=\"stat-label\">Forme Domicile</div>\n          <div class=\"stat-value form-string\">${a.formeDomicile || 'N/A'}</div>\n        </div>\n        <div class=\"stat-box\">\n          <div class=\"stat-label\">Forme Extérieur</div>\n          <div class=\"stat-value form-string\">${a.formeExterieur || 'N/A'}</div>\n        </div>\n        <div class=\"stat-box\">\n          <div class=\"stat-label\">BTTS Estimé</div>\n          <div class=\"stat-value\">${a.btts || 'N/A'}</div>\n        </div>\n        <div class=\"stat-box\">\n          <div class=\"stat-label\">Moy. Buts/Match</div>\n          <div class=\"stat-value\">${a.moyenneButs || 'N/A'}</div>\n        </div>\n      </div>\n\n      ${a.analyseBTTS ? `<div class=\"analysis-block\"><div class=\"analysis-label\">⚽ Analyse BTTS</div><div class=\"analysis-text\">${a.analyseBTTS}</div></div>` : ''}\n\n      ${a.buteurRecommande ? `\n      <div class=\"scorer-block\">\n        <div class=\"scorer-title\">🎯 Buteur Recommandé</div>\n        <div class=\"scorer-name\">${a.buteurRecommande}</div>\n        ${a.statsButeur ? '<div class=\"scorer-stats\">' + a.statsButeur + '</div>' : ''}\n        ${a.analyseButeurs ? '<div class=\"analysis-text\" style=\"margin-top:8px;font-size:13px;\">' + a.analyseButeurs + '</div>' : ''}\n      </div>` : ''}\n\n      ${a.risques ? `\n      <div class=\"risk-block\">\n        <strong>⚠️ Risques identifiés :</strong> ${a.risques}\n      </div>` : ''}\n\n      ${a.parisEnvisages && a.parisEnvisages.length > 0 ? `\n      <div style=\"margin-top:12px;\">\n        ${a.parisEnvisages.map(p => '<span class=\"tag\">' + p + '</span>').join('')}\n      </div>` : ''}\n    </div>`;\n}).join('');\n\n// Générer le rapport HTML complet\nconst html = `<!DOCTYPE html>\n<html lang=\"fr\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Analyse Paris Football - ${todayFR}</title>\n<style>\n  * { margin:0; padding:0; box-sizing:border-box; }\n  body { font-family: 'Segoe UI', Arial, sans-serif; background:#0d1117; color:#e6edf3; }\n\n  .header { background: linear-gradient(135deg, #0d1b4b 0%, #1a2f7a 50%, #2a4099 100%); padding:45px 40px; text-align:center; border-bottom:3px solid #ffd700; }\n  .header-icon { font-size:48px; margin-bottom:10px; }\n  .header h1 { font-size:26px; color:#ffd700; text-transform:uppercase; letter-spacing:4px; font-weight:900; }\n  .header .subtitle { color:#90caf9; margin-top:8px; font-size:15px; }\n  .header .date-badge { display:inline-block; background:rgba(255,215,0,0.15); border:1px solid #ffd700; border-radius:20px; padding:6px 20px; margin-top:12px; color:#ffd700; font-size:14px; font-weight:600; }\n\n  .container { max-width:860px; margin:0 auto; padding:30px 20px; }\n\n  .warning-box { background:#1c1105; border:2px solid #f57c00; border-radius:10px; padding:16px 20px; margin-bottom:28px; }\n  .warning-box p { color:#ffb74d; font-size:13px; line-height:1.6; }\n  .warning-box strong { color:#f57c00; }\n\n  .bet-card { border-radius:16px; padding:32px; margin-bottom:28px; text-align:center; }\n  .bet-card.has-bet { background:linear-gradient(135deg, #0a2e0a 0%, #1b5e20 100%); border:2px solid #4caf50; }\n  .bet-card.no-bet { background:linear-gradient(135deg, #1a0000 0%, #4a0000 100%); border:2px solid #ef5350; }\n  .bet-label { font-size:12px; letter-spacing:3px; text-transform:uppercase; margin-bottom:12px; color:#a5d6a7; }\n  .bet-match { font-size:22px; font-weight:800; color:#ffffff; margin-bottom:8px; }\n  .bet-type { font-size:32px; font-weight:900; color:#ffd700; margin-bottom:16px; }\n  .bet-desc { font-size:15px; color:#c8e6c9; margin-bottom:20px; line-height:1.6; }\n  .bet-cote { display:inline-block; background:rgba(255,215,0,0.1); border:1px solid #ffd700; border-radius:8px; padding:6px 18px; color:#ffd700; font-weight:700; margin-bottom:20px; }\n\n  .confidence-container { margin:16px 0; }\n  .confidence-label { font-size:14px; color:#a5d6a7; margin-bottom:8px; }\n  .confidence-pct { font-size:36px; font-weight:900; margin-bottom:10px; }\n  .confidence-bar-bg { background:rgba(0,0,0,0.4); border-radius:20px; height:18px; overflow:hidden; }\n  .confidence-bar-fill { height:100%; border-radius:20px; transition:width 0.3s; }\n\n  .no-bet-message { font-size:20px; font-weight:700; color:#ef9a9a; margin-bottom:10px; }\n  .no-bet-sub { color:#ef9a9a; font-size:14px; opacity:0.8; }\n\n  .section { background:#161b27; border-radius:14px; padding:28px; margin-bottom:24px; border:1px solid #21283a; }\n  .section-title { font-size:18px; font-weight:700; color:#ffd700; margin-bottom:20px; padding-bottom:12px; border-bottom:2px solid #21283a; }\n\n  .reasoning-text { color:#c9d1d9; line-height:1.8; font-size:14px; white-space:pre-wrap; }\n\n  .match-card { background:#0d1117; border-radius:12px; padding:22px; margin-bottom:18px; border-left:4px solid #3f51b5; }\n  .match-header { margin-bottom:16px; }\n  .match-teams { font-size:19px; font-weight:700; color:#e6edf3; }\n  .match-meta { color:#8b949e; font-size:13px; margin-top:3px; }\n\n  .stats-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:16px; }\n  .stat-box { background:#161b27; border-radius:8px; padding:12px; text-align:center; }\n  .stat-label { font-size:10px; color:#8b949e; text-transform:uppercase; letter-spacing:1px; margin-bottom:5px; }\n  .stat-value { font-size:18px; font-weight:700; color:#e6edf3; }\n  .form-string { font-family:monospace; letter-spacing:2px; font-size:16px; }\n\n  .analysis-block { background:#1c2030; border-radius:8px; padding:12px 16px; margin-bottom:12px; }\n  .analysis-label { font-size:12px; color:#8b949e; margin-bottom:5px; text-transform:uppercase; }\n  .analysis-text { color:#c9d1d9; font-size:13px; line-height:1.6; }\n\n  .scorer-block { background:#0a1a0a; border:1px solid #2e7d32; border-radius:8px; padding:14px 16px; margin-bottom:12px; }\n  .scorer-title { font-size:11px; color:#66bb6a; text-transform:uppercase; letter-spacing:1px; margin-bottom:5px; }\n  .scorer-name { font-size:16px; font-weight:700; color:#a5d6a7; }\n  .scorer-stats { font-size:13px; color:#81c784; margin-top:4px; }\n\n  .risk-block { background:#1a0a0a; border:1px solid rgba(239,83,80,0.4); border-radius:8px; padding:10px 14px; margin-bottom:12px; font-size:13px; color:#ef9a9a; }\n\n  .tag { display:inline-block; padding:4px 14px; border-radius:20px; font-size:12px; font-weight:600; margin:3px; background:#1a2566; color:#90caf9; border:1px solid #2a3899; }\n\n  .footer { text-align:center; padding:24px 20px; color:#484f58; font-size:12px; border-top:1px solid #21283a; margin-top:10px; }\n  .footer .disclaimer { color:#ef5350; margin-top:8px; font-size:11px; }\n</style>\n</head>\n<body>\n\n<div class=\"header\">\n  <div class=\"header-icon\">⚽</div>\n  <h1>Agent Paris Football</h1>\n  <div class=\"subtitle\">Analyse Statistique Avancée par Intelligence Artificielle</div>\n  <div class=\"date-badge\">📅 Rapport du ${todayFR}</div>\n</div>\n\n<div class=\"container\">\n\n  <div class=\"warning-box\">\n    <p>⚠️ <strong>AVERTISSEMENT GESTION BANKROLL :</strong> Ce rapport est généré automatiquement à titre informatif uniquement. Il ne constitue pas un conseil financier. Ne misez jamais plus que vous ne pouvez perdre. Respectez votre bankroll (max 1-2% par pari). Le jeu peut créer une dépendance. Aide : <strong>09 74 75 13 13</strong> (Joueurs Info Service).</p>\n  </div>\n\n  ${hasSafeBet && analysis.meilleurPari ? `\n  <div class=\"bet-card has-bet\">\n    <div class=\"bet-label\">🎯 Pari Recommandé du Jour</div>\n    <div class=\"bet-match\">${analysis.meilleurPari.match || ''}</div>\n    <div class=\"bet-type\">${analysis.meilleurPari.type || ''}</div>\n    <div class=\"bet-desc\">${analysis.meilleurPari.description || ''}</div>\n    ${analysis.meilleurPari.cote ? '<div class=\"bet-cote\">Cote estimée : ' + analysis.meilleurPari.cote + '</div>' : ''}\n    <div class=\"confidence-container\">\n      <div class=\"confidence-label\">Indice de Confiance</div>\n      <div class=\"confidence-pct\" style=\"color:${confColor}\">${confidence}%</div>\n      <div class=\"confidence-bar-bg\">\n        <div class=\"confidence-bar-fill\" style=\"width:${confidence}%; background:${confColor}\"></div>\n      </div>\n    </div>\n  </div>` : `\n  <div class=\"bet-card no-bet\">\n    <div class=\"bet-label\" style=\"color:#ef9a9a;\">⛔ Résultat de l'Analyse</div>\n    <div class=\"no-bet-message\">Aucun pari suffisamment sécurisé aujourd'hui</div>\n    <div class=\"no-bet-sub\">Indice de confiance maximum : ${confidence}% (seuil requis : 65%)</div>\n    <div class=\"no-bet-sub\" style=\"margin-top:8px;\">Recommandation : Ne pas jouer aujourd'hui. 🚫</div>\n  </div>`}\n\n  <div class=\"section\">\n    <div class=\"section-title\">🧠 Raisonnement & Méthodologie</div>\n    <div class=\"reasoning-text\">${analysis.raisonnement || 'Analyse en cours...'}</div>\n    ${analysis.meilleurPari && analysis.meilleurPari.raisonnementDetaille ? `\n    <div style=\"margin-top:16px;padding-top:16px;border-top:1px solid #21283a;\">\n      <div style=\"color:#ffd700;font-size:13px;font-weight:600;margin-bottom:8px;\">DÉTAIL DU RAISONNEMENT</div>\n      <div class=\"reasoning-text\" style=\"font-size:13px;\">${analysis.meilleurPari.raisonnementDetaille}</div>\n    </div>` : ''}\n  </div>\n\n  ${matchCards ? `\n  <div class=\"section\">\n    <div class=\"section-title\">📊 Analyses Détaillées par Match (${(analysis.analyses || []).length} match${(analysis.analyses || []).length > 1 ? 's' : ''})</div>\n    ${matchCards}\n  </div>` : ''}\n\n  <div class=\"footer\">\n    <div>Rapport généré automatiquement le ${todayFR} | Agent Paris Football IA</div>\n    <div style=\"margin-top:4px;\">Sources : API-Football (RapidAPI) | Analyse : GPT-4o | Distribution : Telegram Bot</div>\n    <div class=\"disclaimer\">🔞 Interdit aux mineurs | Le jeu comporte des risques | Jouez de façon responsable</div>\n  </div>\n\n</div>\n</body>\n</html>`;\n\n// Message Telegram court\nconst telegramMsg = hasSafeBet && analysis.meilleurPari\n  ? `🏆 *ANALYSE PARIS FOOTBALL - ${todayFR}*\\n\\n` +\n    `🎯 *Pari du Jour :*\\n` +\n    `Match : *${analysis.meilleurPari.match}*\\n` +\n    `Type : *${analysis.meilleurPari.type}*\\n` +\n    `📊 *Confiance : ${confidence}%*\\n\\n` +\n    `${analysis.meilleurPari.description}\\n\\n` +\n    `📄 Rapport PDF complet ci-joint.\\n` +\n    `⚠️ _Jouez responsable. Max 1-2% de bankroll._`\n  : `⚠️ *ANALYSE PARIS FOOTBALL - ${todayFR}*\\n\\n` +\n    `❌ *Aucun pari sécurisé identifié aujourd\\'hui.*\\n\\n` +\n    `Confiance max : ${confidence}% (seuil requis : 65%)\\n` +\n    `Recommandation : 🚫 Ne pas jouer aujourd\\'hui.`;\n\nreturn [{\n  json: {\n    html: html,\n    hasSafeBet: hasSafeBet,\n    telegramMessage: telegramMsg,\n    todayFR: todayFR,\n    confidence: confidence,\n    pdfFileName: 'Analyse_Paris_Football_' + todayFR + '.pdf'\n  }\n}];"
+      },
+      "id": "n14-parse-html",
+      "name": "📝 Parser Réponse & Générer HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2780, 460]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-safe-bet",
+              "leftValue": "={{ $json.hasSafeBet }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "n15-check-bet",
+      "name": "🎯 Pari Sécurisé Trouvé ?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2980, 460]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.html2pdf.app/v1/generate",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({ html: $json.html, apikey: 'VOTRE_HTML2PDF_KEY', media_type: 'print', landscape: false }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "pdfData"
+            }
+          }
+        }
+      },
+      "id": "n16-pdf",
+      "name": "📄 Convertir en PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3180, 360],
+      "notes": "Conversion HTML → PDF via html2pdf.app. Remplacer VOTRE_HTML2PDF_KEY.\nPlan gratuit disponible sur html2pdf.app"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendDocument",
+        "chatId": "VOTRE_TELEGRAM_CHAT_ID",
+        "binaryData": true,
+        "binaryPropertyName": "pdfData",
+        "additionalFields": {
+          "fileName": "={{ $('📝 Parser Réponse & Générer HTML').item.json.pdfFileName }}",
+          "caption": "={{ $('📝 Parser Réponse & Générer HTML').item.json.telegramMessage }}",
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "n17-telegram-pdf",
+      "name": "📲 Envoyer PDF Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [3380, 360],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-bot-credentials",
+          "name": "Telegram Bot - Paris Football"
+        }
+      },
+      "notes": "Envoie le PDF + résumé au chat Telegram configuré"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "VOTRE_TELEGRAM_CHAT_ID",
+        "text": "={{ $('📝 Parser Réponse & Générer HTML').item.json.telegramMessage }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "n18-telegram-nobet",
+      "name": "❌ Aucun Pari Sécurisé",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [3180, 560],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-bot-credentials",
+          "name": "Telegram Bot - Paris Football"
+        }
+      },
+      "notes": "Envoyé quand l'IA ne trouve aucun pari avec indice de confiance >= 65%"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "VOTRE_TELEGRAM_CHAT_ID",
+        "text": "🚫 *AGENT PARIS FOOTBALL - {{ $('📅 Préparer Date & Config').first().json.todayFR }}*\n\n📭 *Aucun match trouvé dans les ligues majeures aujourd'hui.*\n\nLes ligues surveillées : Ligue 1, Ligue 2, Premier League, La Liga, Serie A, Bundesliga, Champions League, Europa League.\n\n_Pas d'analyse disponible. Repos bien mérité ! 🛌_",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "n19-no-matches",
+      "name": "🚫 Aucun Match Aujourd'hui",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1180, 640],
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-bot-credentials",
+          "name": "Telegram Bot - Paris Football"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## 🔄 FLUX DU WORKFLOW\n\n**Déclenchement** → 7h00 heure de Paris\n\n**Étape 1** : Récupération de la date\n\n**Étape 2** : Appel API-Football → tous les matchs du jour\n\n**Étape 3** : Filtrage → Top 5 matchs (ligues majeures uniquement)\n\n**Étape 4** : Pour chaque match (en parallèle) :\n- H2H (8 derniers matchs directs)\n- Stats équipe domicile (saison)\n- Stats équipe extérieur (saison)\n- Blessés & suspendus\n- Top buteurs de la ligue\n\n**Étape 5** : Compilation + Agrégation de toutes les données\n\n**Étape 6** : Analyse IA via GPT-4o (prompt expert)\n\n**Étape 7** : Génération du rapport HTML professionnel\n\n**Étape 8** : Conversion en PDF\n\n**Étape 9** : Envoi Telegram (PDF + résumé)\n\n⚠️ Si indice de confiance < 65% → Message \"Aucun pari sécurisé\"",
+        "height": 420,
+        "width": 360,
+        "color": 5
+      },
+      "id": "sticky-flow",
+      "name": "📊 Description du Workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [640, 800]
+    }
+  ],
+  "connections": {
+    "⏰ 7h00 Quotidien (Paris)": {
+      "main": [
+        [
+          {
+            "node": "📅 Préparer Date & Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📅 Préparer Date & Config": {
+      "main": [
+        [
+          {
+            "node": "⚽ Récupérer Matchs du Jour",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚽ Récupérer Matchs du Jour": {
+      "main": [
+        [
+          {
+            "node": "🔍 Filtrer & Sélectionner Matchs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔍 Filtrer & Sélectionner Matchs": {
+      "main": [
+        [
+          {
+            "node": "❓ Des Matchs Trouvés ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "❓ Des Matchs Trouvés ?": {
+      "main": [
+        [
+          {
+            "node": "🔄 H2H - Confrontations Directes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "🚫 Aucun Match Aujourd'hui",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🔄 H2H - Confrontations Directes": {
+      "main": [
+        [
+          {
+            "node": "📊 Stats Équipe Domicile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📊 Stats Équipe Domicile": {
+      "main": [
+        [
+          {
+            "node": "📊 Stats Équipe Extérieur",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📊 Stats Équipe Extérieur": {
+      "main": [
+        [
+          {
+            "node": "🤕 Blessés & Suspendus",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤕 Blessés & Suspendus": {
+      "main": [
+        [
+          {
+            "node": "⚽ Top Buteurs de la Ligue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "⚽ Top Buteurs de la Ligue": {
+      "main": [
+        [
+          {
+            "node": "🧩 Compiler Données Match",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧩 Compiler Données Match": {
+      "main": [
+        [
+          {
+            "node": "🧮 Agréger & Construire Prompt IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🧮 Agréger & Construire Prompt IA": {
+      "main": [
+        [
+          {
+            "node": "🤖 Analyse IA (GPT-4o)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🤖 Analyse IA (GPT-4o)": {
+      "main": [
+        [
+          {
+            "node": "📝 Parser Réponse & Générer HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📝 Parser Réponse & Générer HTML": {
+      "main": [
+        [
+          {
+            "node": "🎯 Pari Sécurisé Trouvé ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "🎯 Pari Sécurisé Trouvé ?": {
+      "main": [
+        [
+          {
+            "node": "📄 Convertir en PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "❌ Aucun Pari Sécurisé",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "📄 Convertir en PDF": {
+      "main": [
+        [
+          {
+            "node": "📲 Envoyer PDF Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Paris",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "football" },
+    { "name": "paris-sportifs" },
+    { "name": "ia" },
+    { "name": "telegram" },
+    { "name": "pdf" }
+  ],
+  "triggerCount": 1,
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "agent-paris-football-v1"
+  }
+}
